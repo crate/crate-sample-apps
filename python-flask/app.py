@@ -1,5 +1,4 @@
 # vim: set fileencodings=utf-8
-# -*- coding: utf-8; -*-
 #
 # Licensed to CRATE Technology GmbH ("Crate") under one or more contributor
 # license agreements.  See the NOTICE file distributed with this work for
@@ -20,28 +19,22 @@
 # with Crate these terms will supersede the license and you may use the
 # software solely pursuant to the terms of the relevant commercial agreement.
 
-import uuid
+from __future__ import annotations
+
 import base64
 import hashlib
-import typing as t
 import sys
-
+import typing as t
+import uuid
 from datetime import datetime
 from tempfile import TemporaryFile
 
 from crate.client import connect
-
-from flask import (
-    Flask,
-    Request,
-    g as app_globals,
-    make_response,
-    jsonify
-)
-
+from flask import Flask, Request, jsonify, make_response
+from flask import g as app_globals
+from flask_cors import CORS
 from flask_restful import Api, Resource
 from flask_restful import reqparse as reqparser
-from flask_cors import CORS
 
 # app configuration
 CRATE_HOST = 'localhost:4200'
@@ -60,7 +53,7 @@ class CrateResource(Resource):
     __table__ = ''
 
     def __init__(self):
-        super(CrateResource, self).__init__()
+        super().__init__()
         self.cursor = self.connection.cursor()
 
     @property
@@ -71,24 +64,24 @@ class CrateResource(Resource):
         return app_globals.conn
 
     def error(self, message, status=404):
-        return (dict(
-            error=message,
-            status=status,
-        ), status)
+        return ({
+            'error': message,
+            'status': status,
+        }, status)
 
     def refresh_table(self):
-        self.cursor.execute("REFRESH TABLE {}".format(self.__table__))
+        self.cursor.execute(f"REFRESH TABLE {self.__table__}")
 
     def convert(self, description, results):
         cols = [c[0] for c in description]
         return [dict(zip(cols, r)) for r in results]
 
     def not_found(self, **kw):
-        keys = ', '.join(('{}="{}"'.format(k,v) for k,v in kw.items()))
-        return self.error('{} with {} not found'.format(self.__name__, keys), 404)
+        keys = ', '.join((f'{k}="{v}"' for k,v in kw.items()))
+        return self.error(f'{self.__name__} with {keys} not found', 404)
 
     def argument_required(self, argument):
-        return self.error('Argument "{}" is required'.format(argument), 400)
+        return self.error(f'Argument "{argument}" is required', 400)
 
 
 class PostResource(CrateResource):
@@ -125,19 +118,19 @@ class Post(PostResource):
         data = reqparse.parse_args()
         if not data.text:
             return self.argument_required('text')
-        self.cursor.execute("""
-            UPDATE {}
+        self.cursor.execute(f"""
+            UPDATE {self.__table__}
             SET text = ?
             WHERE id = ?
-        """.format(self.__table__), (data.text, id))
+        """, (data.text, id))
         self.refresh_table()
         return self.get(id)
 
     def delete(self, id):
-        self.cursor.execute("""
-            DELETE FROM {}
+        self.cursor.execute(f"""
+            DELETE FROM {self.__table__}
             WHERE id = ?
-        """.format(self.__table__), (id,))
+        """, (id,))
         if self.cursor.rowcount == 1:
             return None, 204
         else:
@@ -151,7 +144,7 @@ class PostList(PostResource):
     """
 
     def __init__(self):
-        super(PostList, self).__init__()
+        super().__init__()
 
     def get(self):
         self.cursor.execute("""
@@ -181,14 +174,14 @@ class PostList(PostResource):
         # generate a new time based UUID
         post_id = str(uuid.uuid1())
         # payload for querying Crate
-        values = dict(
-            id = post_id,
-            created = datetime.now().isoformat(),
-            user = data.user,
-            text = data.text,
-            image_ref = data.image_ref,
-            like_count = 0,
-        )
+        values = {
+            'id': post_id,
+            'created': datetime.now().isoformat(),
+            'user': data.user,
+            'text': data.text,
+            'image_ref': data.image_ref,
+            'like_count': 0,
+        }
         v = list(values.values())
         # compile and execute INSERT statement
         self.cursor.execute("""INSERT INTO {} ({}) VALUES ({})""".format(
@@ -219,10 +212,10 @@ class Like(PostResource):
     """
 
     def put(self, id):
-        self.cursor.execute("""
-            UPDATE {}
+        self.cursor.execute(f"""
+            UPDATE {self.__table__}
             SET like_count = like_count + 1
-            WHERE id = ?""".format(self.__table__), (id,))
+            WHERE id = ?""", (id,))
         if self.cursor.rowcount == 1:
             self.refresh_table()
             self.cursor.execute("""
@@ -323,11 +316,11 @@ class ImageList(ImageResource):
 
     def get(self):
         # query all records in blob table
-        self.cursor.execute("""
+        self.cursor.execute(f"""
             SELECT digest, last_modified
-            FROM {}
+            FROM {self.__table__}
             ORDER BY 2 DESC
-        """.format(self.__table__))
+        """)
         # convert response from Crate into
         # json-serializable object array
         response = self.convert(self.cursor.description,
@@ -346,18 +339,18 @@ class ImageList(ImageResource):
         # calculate sha1 digest
         digest = hashlib.sha1(tmp).hexdigest()
         # write into temp file
-        f = TemporaryFile()
-        _ = f.write(tmp)
-        f.flush()
-        _ = f.seek(0)
+        with TemporaryFile() as f:
+            _ = f.write(tmp)
+            f.flush()
+            _ = f.seek(0)
         # upload blob
         created = self.blob_container.put(f, digest=digest)
         # response json and status code
         code = created and 201 or 409
-        response = dict(
-            digest = digest,
-            url = '/image/{0}'.format(digest)
-        )
+        response = {
+            'digest': digest,
+            'url': f'/image/{digest}'
+        }
         return response, code
 
 
@@ -366,7 +359,7 @@ def not_found(error):
     return jsonify({'error': 'Not found'}), 404
 
 
-def on_json_loading_failed(self, e: t.Optional[ValueError]) -> t.Any:
+def on_json_loading_failed(self, e: ValueError | None) -> t.Any:
     """
     Respond with custom error message on erroneous JSON requests.
 
